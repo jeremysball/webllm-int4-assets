@@ -1,0 +1,5 @@
+*.weight binary
+*.weight.q4 binary
+*.weight.part-* binary
+tokenizer.json -diff -text
+tokenizer_config.json -diff -text
