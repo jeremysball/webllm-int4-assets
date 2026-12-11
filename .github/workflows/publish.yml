@@ -1,0 +1,125 @@
+name: Publish verified INT4 files
+on:
+  workflow_dispatch:
+    inputs:
+      release-asset-id:
+        description: Asset ID of the pinned draft staging archive
+        required: true
+        type: string
+      mode:
+        description: Canary or complete package
+        required: true
+        type: choice
+        options:
+          - canary
+          - full
+
+permissions: {}
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      # Only this stage reads the unpublished archive in this new repo.
+      contents: write
+    steps:
+      - name: Download pinned archive from the repository draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.release-asset-id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ASSET_ID" =~ ^[0-9]+$ ]]
+          gh api --method GET -H 'Accept: application/octet-stream' \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" \
+            > "$RUNNER_TEMP/int4.tar"
+          echo '60015b700e30034be69c513254fa37e0f9a713a478302fd8e8e914e7c63c56fc  int4.tar' | (
+            cd "$RUNNER_TEMP"; sha256sum -c -
+          )
+      - name: Extract only declared model package files
+        env:
+          PACKAGE_MODE: ${{ inputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, re, tarfile
+          from pathlib import Path
+
+          version = "k2-horizon-09b-int4-v1"
+          archive = Path(os.environ["RUNNER_TEMP"], "int4.tar")
+          stage = Path("pages")
+          canary = "model.model.layers.0.input_layernorm.weight"
+          mode = os.environ["PACKAGE_MODE"]
+          assert mode in {"canary", "full"}
+          metadata = ["manifest.json", "LICENSE", "NOTICE"]
+          with tarfile.open(archive, "r:") as package:
+              members = {}
+              for member in package:
+                  if member.isdir():
+                      assert member.name in (".", "./" + version)
+                      continue
+                  assert member.isfile() and member.name.startswith("./")
+                  name = member.name[2:]
+                  assert name not in members
+                  members[name] = member
+              def open_entry(path):
+                  return package.extractfile(members[path])
+              prefix = version + "/"
+              with open_entry(prefix + "manifest.json") as reader:
+                  raw = reader.read()
+              assert hashlib.sha256(raw).hexdigest() == (
+                  "1071e02f1b7d55e833ea3ecb37c9ca435fe182071f5208945598176279972097"
+              )
+              manifest = json.loads(raw)
+              files = {file["path"]: file for file in manifest["files"]}
+              assert len(files) == 257
+              assert set(members) == {".nojekyll"} | {
+                  prefix + name for name in [*files, *metadata]
+              }
+              chosen = [canary] if mode == "canary" else sorted(files)
+              stage.mkdir(exist_ok=False)
+              (stage / version).mkdir()
+              (stage / ".nojekyll").touch()
+              for name in [*metadata, *chosen]:
+                  assert re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+                  key = prefix + name
+                  digest = hashlib.sha256()
+                  size = 0
+                  with open_entry(key) as src, (stage / key).open("xb") as dst:
+                      for chunk in iter(lambda: src.read(2**20), b""):
+                          dst.write(chunk)
+                          digest.update(chunk)
+                          size += len(chunk)
+                  if name in files:
+                      assert size == files[name]["bytes"]
+                      assert digest.hexdigest() == files[name]["sha256"]
+              assert len(list((stage / version).iterdir())) == len(chosen) + 3
+              print(f"{mode}: verified {len(chosen)} model files")
+          PY
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: pages
+          retention-days: 1
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Deploy Pages artifact
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+        id: publish
