@@ -10,3 +10,7 @@ The site package includes 257 pinned model and tokenizer files
 application code or runtime. The
 [versioned manifest](https://jeremysball.github.io/webllm-int4-assets/k2-horizon-09b-int4-v1/manifest.json)
 lists the exact content names, sizes and SHA-256 hashes.
+
+The Pages artifact is checked against the model file hashes before
+publication. Browser clients should verify the manifest and each
+download against their own trusted pins.
